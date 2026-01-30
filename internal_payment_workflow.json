@@ -1,0 +1,937 @@
+{
+  "name": "Internal Payment Workflow - Agentic AI",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "payment-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "1. Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [260, 300],
+      "webhookId": "payment-request-webhook"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "request_id",
+              "name": "request_id",
+              "value": "={{ $now.format('yyyyMMdd-HHmmss') }}-{{ Math.random().toString(36).substring(7) }}",
+              "type": "string"
+            },
+            {
+              "id": "expense_type",
+              "name": "expense_type",
+              "value": "={{ $json.expense_type }}",
+              "type": "string"
+            },
+            {
+              "id": "requester_email",
+              "name": "requester_email",
+              "value": "={{ $json.requester_email }}",
+              "type": "string"
+            },
+            {
+              "id": "requester_name",
+              "name": "requester_name",
+              "value": "={{ $json.requester_name }}",
+              "type": "string"
+            },
+            {
+              "id": "amount",
+              "name": "amount",
+              "value": "={{ $json.amount }}",
+              "type": "number"
+            },
+            {
+              "id": "description",
+              "name": "description",
+              "value": "={{ $json.description }}",
+              "type": "string"
+            },
+            {
+              "id": "document_url",
+              "name": "document_url",
+              "value": "={{ $json.document_url }}",
+              "type": "string"
+            },
+            {
+              "id": "created_at",
+              "name": "created_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "status",
+              "name": "status",
+              "value": "pending",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "validate-input",
+      "name": "2. Validate & Setup",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.3
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Bạn là AI assistant chuyên phân tích chứng từ thanh toán. Hãy phân loại loại chi phí sau:\n\n- TX: Chi phí thuế (hóa đơn VAT, thuế TNCN, thuế nhà thầu...)\n- KO-TX: Chi phí không thuế (tạm ứng, hoàn ứng, thanh toán nhà cung cấp...)\n\nDựa trên mô tả sau, hãy trả về JSON với format:\n{\"expense_category\": \"TX\" hoặc \"KO-TX\", \"confidence\": 0.0-1.0, \"reason\": \"lý do phân loại\"}\n\nMô tả chi phí: {{ $json.description }}\nSố tiền: {{ $json.amount }} VND",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "id": "classify-expense",
+      "name": "3. AI Classify Expense",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [700, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI classification response\nconst classificationResponse = $input.first().json.message?.content || '{}';\nlet classification;\n\ntry {\n  classification = JSON.parse(classificationResponse);\n} catch (e) {\n  classification = {\n    expense_category: 'KO-TX',\n    confidence: 0.5,\n    reason: 'Could not parse AI response'\n  };\n}\n\n// Define document templates based on expense type\nconst documentTemplates = {\n  'TX': [\n    'Hóa đơn VAT gốc',\n    'Biên bản bàn giao',\n    'Hợp đồng (nếu có)',\n    'Chứng từ thanh toán'\n  ],\n  'KO-TX': [\n    'Giấy đề nghị thanh toán',\n    'Chứng từ gốc',\n    'Bảng kê chi tiết',\n    'Xác nhận của bộ phận liên quan'\n  ]\n};\n\nconst prevData = $('2. Validate & Setup').first().json;\n\nreturn {\n  ...prevData,\n  expense_category: classification.expense_category,\n  classification_confidence: classification.confidence,\n  classification_reason: classification.reason,\n  required_documents: documentTemplates[classification.expense_category] || documentTemplates['KO-TX']\n};"
+      },
+      "id": "parse-classification",
+      "name": "4. Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.2
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "Bạn là AI chuyên trích xuất thông tin từ chứng từ thanh toán. \n\nHãy phân tích hình ảnh/tài liệu tại URL: {{ $json.document_url }}\n\nTrích xuất và trả về JSON với các trường sau:\n{\n  \"vendor_name\": \"Tên nhà cung cấp/người nhận\",\n  \"vendor_tax_code\": \"Mã số thuế (nếu có)\",\n  \"invoice_number\": \"Số hóa đơn/chứng từ\",\n  \"invoice_date\": \"Ngày chứng từ (YYYY-MM-DD)\",\n  \"amount_before_tax\": số tiền trước thuế,\n  \"tax_amount\": số tiền thuế,\n  \"total_amount\": tổng số tiền,\n  \"currency\": \"VND/USD/...\",\n  \"items\": [\"danh sách các mục chi phí\"],\n  \"extraction_confidence\": 0.0-1.0\n}\n\nNếu không có thông tin, để giá trị null.",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "id": "extract-document",
+      "name": "5. AI Extract Document",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [1140, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse extracted document data\nconst extractionResponse = $input.first().json.message?.content || '{}';\nlet extractedData;\n\ntry {\n  extractedData = JSON.parse(extractionResponse);\n} catch (e) {\n  extractedData = {\n    vendor_name: null,\n    vendor_tax_code: null,\n    invoice_number: null,\n    invoice_date: null,\n    amount_before_tax: null,\n    tax_amount: null,\n    total_amount: null,\n    currency: 'VND',\n    items: [],\n    extraction_confidence: 0\n  };\n}\n\nconst prevData = $('4. Parse Classification').first().json;\n\nreturn {\n  ...prevData,\n  extracted_data: extractedData,\n  vendor_name: extractedData.vendor_name,\n  invoice_number: extractedData.invoice_number,\n  invoice_date: extractedData.invoice_date,\n  extracted_amount: extractedData.total_amount,\n  extraction_confidence: extractedData.extraction_confidence\n};"
+      },
+      "id": "parse-extraction",
+      "name": "6. Parse Extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1360, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Payment_History",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Request ID": "={{ $json.request_id }}",
+            "Created At": "={{ $json.created_at }}",
+            "Requester": "={{ $json.requester_name }}",
+            "Email": "={{ $json.requester_email }}",
+            "Expense Type": "={{ $json.expense_category }}",
+            "Amount": "={{ $json.amount }}",
+            "Vendor": "={{ $json.vendor_name }}",
+            "Invoice Number": "={{ $json.invoice_number }}",
+            "Invoice Date": "={{ $json.invoice_date }}",
+            "Document URL": "={{ $json.document_url }}",
+            "Status": "={{ $json.status }}",
+            "Description": "={{ $json.description }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-history",
+      "name": "7. Save to History",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1580, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Payment_History",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Invoice Number",
+              "lookupValue": "={{ $json.invoice_number }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "check-duplicate",
+      "name": "8. Check Duplicate",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1800, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "duplicate-check",
+              "leftValue": "={{ $json.length }}",
+              "rightValue": 1,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "duplicate-decision",
+      "name": "9. Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2020, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "payment-system@company.com",
+        "toEmail": "={{ $('6. Parse Extraction').first().json.requester_email }}",
+        "subject": "⚠️ Cảnh báo: Phát hiện chứng từ có thể trùng lặp - {{ $('6. Parse Extraction').first().json.request_id }}",
+        "emailType": "html",
+        "html": "<h2>Thông báo phát hiện chứng từ có thể trùng lặp</h2>\n<p>Kính gửi {{ $('6. Parse Extraction').first().json.requester_name }},</p>\n<p>Hệ thống đã phát hiện chứng từ với số <strong>{{ $('6. Parse Extraction').first().json.invoice_number }}</strong> có thể đã được xử lý trước đó.</p>\n<h3>Chi tiết yêu cầu:</h3>\n<ul>\n<li><strong>Mã yêu cầu:</strong> {{ $('6. Parse Extraction').first().json.request_id }}</li>\n<li><strong>Số hóa đơn:</strong> {{ $('6. Parse Extraction').first().json.invoice_number }}</li>\n<li><strong>Số tiền:</strong> {{ $('6. Parse Extraction').first().json.amount }} VND</li>\n</ul>\n<p>Vui lòng kiểm tra lại và xác nhận nếu bạn muốn tiếp tục xử lý.</p>\n<p><a href='{{ $json.continue_url }}'>Tiếp tục xử lý</a> | <a href='{{ $json.cancel_url }}'>Hủy yêu cầu</a></p>",
+        "options": {}
+      },
+      "id": "notify-duplicate",
+      "name": "10a. Notify Duplicate",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2240, 180],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "Email SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "approval_token",
+              "name": "approval_token",
+              "value": "={{ $('6. Parse Extraction').first().json.request_id }}-{{ Math.random().toString(36).substring(2, 15) }}",
+              "type": "string"
+            },
+            {
+              "id": "approve_url",
+              "name": "approve_url",
+              "value": "https://your-n8n-domain.com/webhook/payment-approval?token={{ $json.approval_token }}&action=approve",
+              "type": "string"
+            },
+            {
+              "id": "reject_url",
+              "name": "reject_url",
+              "value": "https://your-n8n-domain.com/webhook/payment-approval?token={{ $json.approval_token }}&action=reject",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "create-approval-links",
+      "name": "10b. Create Approval Links",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2240, 420]
+    },
+    {
+      "parameters": {
+        "fromEmail": "payment-system@company.com",
+        "toEmail": "approver@company.com",
+        "subject": "🔔 Yêu cầu phê duyệt thanh toán - {{ $('6. Parse Extraction').first().json.request_id }}",
+        "emailType": "html",
+        "html": "<h2>Yêu cầu phê duyệt thanh toán</h2>\n<p>Kính gửi Người phê duyệt,</p>\n<p>Có một yêu cầu thanh toán mới cần được phê duyệt:</p>\n\n<h3>Thông tin yêu cầu:</h3>\n<table border='1' cellpadding='10' style='border-collapse: collapse;'>\n<tr><td><strong>Mã yêu cầu</strong></td><td>{{ $('6. Parse Extraction').first().json.request_id }}</td></tr>\n<tr><td><strong>Người đề nghị</strong></td><td>{{ $('6. Parse Extraction').first().json.requester_name }}</td></tr>\n<tr><td><strong>Email</strong></td><td>{{ $('6. Parse Extraction').first().json.requester_email }}</td></tr>\n<tr><td><strong>Loại chi phí</strong></td><td>{{ $('6. Parse Extraction').first().json.expense_category }}</td></tr>\n<tr><td><strong>Số tiền</strong></td><td>{{ $('6. Parse Extraction').first().json.amount }} VND</td></tr>\n<tr><td><strong>Mô tả</strong></td><td>{{ $('6. Parse Extraction').first().json.description }}</td></tr>\n<tr><td><strong>Nhà cung cấp</strong></td><td>{{ $('6. Parse Extraction').first().json.vendor_name }}</td></tr>\n<tr><td><strong>Số hóa đơn</strong></td><td>{{ $('6. Parse Extraction').first().json.invoice_number }}</td></tr>\n</table>\n\n<p><strong>Chứng từ đính kèm:</strong> <a href='{{ $('6. Parse Extraction').first().json.document_url }}'>Xem chứng từ</a></p>\n\n<h3>Hành động:</h3>\n<p>\n<a href='{{ $json.approve_url }}' style='background-color: #4CAF50; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px;'>✅ PHÊ DUYỆT</a>\n&nbsp;&nbsp;\n<a href='{{ $json.reject_url }}' style='background-color: #f44336; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px;'>❌ TỪ CHỐI</a>\n</p>",
+        "options": {}
+      },
+      "id": "send-approval-email",
+      "name": "11. Send Approval Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2460, 420],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "Email SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "payment-approval",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wait-approval",
+      "name": "12. Wait Approval Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [2680, 420],
+      "webhookId": "payment-approval-webhook"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.query.action }}",
+                    "rightValue": "approve",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Approved"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.query.action }}",
+                    "rightValue": "reject",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Rejected"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "approval-decision",
+      "name": "13. Approval Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [2900, 420]
+    },
+    {
+      "parameters": {
+        "fromEmail": "payment-system@company.com",
+        "toEmail": "={{ $('6. Parse Extraction').first().json.requester_email }}",
+        "subject": "❌ Yêu cầu thanh toán bị từ chối - {{ $('6. Parse Extraction').first().json.request_id }}",
+        "emailType": "html",
+        "html": "<h2>Thông báo: Yêu cầu thanh toán bị từ chối</h2>\n<p>Kính gửi {{ $('6. Parse Extraction').first().json.requester_name }},</p>\n<p>Yêu cầu thanh toán của bạn đã bị từ chối.</p>\n<h3>Thông tin:</h3>\n<ul>\n<li><strong>Mã yêu cầu:</strong> {{ $('6. Parse Extraction').first().json.request_id }}</li>\n<li><strong>Số tiền:</strong> {{ $('6. Parse Extraction').first().json.amount }} VND</li>\n</ul>\n<p>Vui lòng liên hệ người phê duyệt để biết thêm chi tiết và tạo lại yêu cầu nếu cần.</p>",
+        "options": {}
+      },
+      "id": "send-rejection-email",
+      "name": "14a. Send Rejection Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [3120, 540],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "Email SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "payment-system@company.com",
+        "toEmail": "fin-team@company.com",
+        "subject": "📋 Yêu cầu FIN kiểm tra - {{ $('6. Parse Extraction').first().json.request_id }}",
+        "emailType": "html",
+        "html": "<h2>Yêu cầu kiểm tra từ bộ phận Tài chính</h2>\n<p>Kính gửi Team FIN,</p>\n<p>Yêu cầu thanh toán sau đã được <strong>phê duyệt</strong> và cần FIN kiểm tra:</p>\n\n<h3>Thông tin yêu cầu:</h3>\n<table border='1' cellpadding='10' style='border-collapse: collapse;'>\n<tr><td><strong>Mã yêu cầu</strong></td><td>{{ $('6. Parse Extraction').first().json.request_id }}</td></tr>\n<tr><td><strong>Người đề nghị</strong></td><td>{{ $('6. Parse Extraction').first().json.requester_name }}</td></tr>\n<tr><td><strong>Loại chi phí</strong></td><td>{{ $('6. Parse Extraction').first().json.expense_category }}</td></tr>\n<tr><td><strong>Số tiền</strong></td><td>{{ $('6. Parse Extraction').first().json.amount }} VND</td></tr>\n<tr><td><strong>Nhà cung cấp</strong></td><td>{{ $('6. Parse Extraction').first().json.vendor_name }}</td></tr>\n<tr><td><strong>Số hóa đơn</strong></td><td>{{ $('6. Parse Extraction').first().json.invoice_number }}</td></tr>\n</table>\n\n<p><strong>Chứng từ:</strong> <a href='{{ $('6. Parse Extraction').first().json.document_url }}'>Xem chứng từ</a></p>\n\n<h3>Hành động:</h3>\n<p>\n<a href='https://your-n8n-domain.com/webhook/fin-review?token={{ $('6. Parse Extraction').first().json.request_id }}&action=confirm' style='background-color: #4CAF50; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px;'>✅ XÁC NHẬN</a>\n&nbsp;\n<a href='https://your-n8n-domain.com/webhook/fin-review?token={{ $('6. Parse Extraction').first().json.request_id }}&action=supplement' style='background-color: #FF9800; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px;'>📝 BỔ SUNG</a>\n&nbsp;\n<a href='https://your-n8n-domain.com/webhook/fin-review?token={{ $('6. Parse Extraction').first().json.request_id }}&action=recreate' style='background-color: #f44336; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px;'>🔄 TẠO LẠI</a>\n</p>",
+        "options": {}
+      },
+      "id": "send-to-fin",
+      "name": "14b. Send to FIN",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [3120, 300],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "Email SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "fin-review",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wait-fin-response",
+      "name": "15. Wait FIN Response",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [3340, 300],
+      "webhookId": "fin-review-webhook"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.query.action }}",
+                    "rightValue": "confirm",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Confirm"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.query.action }}",
+                    "rightValue": "supplement",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Supplement"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.query.action }}",
+                    "rightValue": "recreate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Recreate"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fin-decision",
+      "name": "16. FIN Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [3560, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "payment-system@company.com",
+        "toEmail": "={{ $('6. Parse Extraction').first().json.requester_email }}",
+        "subject": "📝 Yêu cầu bổ sung chứng từ - {{ $('6. Parse Extraction').first().json.request_id }}",
+        "emailType": "html",
+        "html": "<h2>Yêu cầu bổ sung chứng từ</h2>\n<p>Kính gửi {{ $('6. Parse Extraction').first().json.requester_name }},</p>\n<p>Bộ phận FIN yêu cầu bổ sung thêm chứng từ cho yêu cầu thanh toán của bạn.</p>\n<h3>Thông tin:</h3>\n<ul>\n<li><strong>Mã yêu cầu:</strong> {{ $('6. Parse Extraction').first().json.request_id }}</li>\n<li><strong>Số tiền:</strong> {{ $('6. Parse Extraction').first().json.amount }} VND</li>\n</ul>\n<p><a href='https://your-form-url.com/supplement?request_id={{ $('6. Parse Extraction').first().json.request_id }}' style='background-color: #2196F3; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px;'>📤 Upload bổ sung</a></p>",
+        "options": {}
+      },
+      "id": "request-supplement",
+      "name": "17a. Request Supplement",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [3780, 420],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "Email SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "payment-system@company.com",
+        "toEmail": "={{ $('6. Parse Extraction').first().json.requester_email }}",
+        "subject": "🔄 Yêu cầu tạo lại hồ sơ thanh toán - {{ $('6. Parse Extraction').first().json.request_id }}",
+        "emailType": "html",
+        "html": "<h2>Yêu cầu tạo lại hồ sơ thanh toán</h2>\n<p>Kính gửi {{ $('6. Parse Extraction').first().json.requester_name }},</p>\n<p>Bộ phận FIN yêu cầu tạo lại hồ sơ thanh toán do không đáp ứng yêu cầu.</p>\n<h3>Thông tin:</h3>\n<ul>\n<li><strong>Mã yêu cầu cũ:</strong> {{ $('6. Parse Extraction').first().json.request_id }}</li>\n<li><strong>Số tiền:</strong> {{ $('6. Parse Extraction').first().json.amount }} VND</li>\n</ul>\n<p>Vui lòng tạo yêu cầu mới với đầy đủ chứng từ hợp lệ.</p>\n<p><a href='https://your-form-url.com/new-request' style='background-color: #4CAF50; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px;'>📝 Tạo yêu cầu mới</a></p>",
+        "options": {}
+      },
+      "id": "request-recreate",
+      "name": "17b. Request Recreate",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [3780, 540],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "Email SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "status",
+              "name": "status",
+              "value": "completed",
+              "type": "string"
+            },
+            {
+              "id": "completed_at",
+              "name": "completed_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "confirm-payment",
+      "name": "17c. Confirm Payment",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [3780, 180]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Payment_History",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Request ID",
+              "lookupValue": "={{ $('6. Parse Extraction').first().json.request_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Status": "completed",
+            "Completed At": "={{ $json.completed_at }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "update-progress",
+      "name": "18. Update Progress",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [4000, 180],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "payment-system@company.com",
+        "toEmail": "={{ $('6. Parse Extraction').first().json.requester_email }},approver@company.com,fin-team@company.com",
+        "subject": "✅ Thanh toán hoàn thành - {{ $('6. Parse Extraction').first().json.request_id }}",
+        "emailType": "html",
+        "html": "<h2>🎉 Thông báo: Thanh toán đã hoàn thành</h2>\n<p>Yêu cầu thanh toán đã được xử lý thành công.</p>\n\n<h3>Thông tin chi tiết:</h3>\n<table border='1' cellpadding='10' style='border-collapse: collapse;'>\n<tr><td><strong>Mã yêu cầu</strong></td><td>{{ $('6. Parse Extraction').first().json.request_id }}</td></tr>\n<tr><td><strong>Người đề nghị</strong></td><td>{{ $('6. Parse Extraction').first().json.requester_name }}</td></tr>\n<tr><td><strong>Số tiền</strong></td><td>{{ $('6. Parse Extraction').first().json.amount }} VND</td></tr>\n<tr><td><strong>Nhà cung cấp</strong></td><td>{{ $('6. Parse Extraction').first().json.vendor_name }}</td></tr>\n<tr><td><strong>Số hóa đơn</strong></td><td>{{ $('6. Parse Extraction').first().json.invoice_number }}</td></tr>\n<tr><td><strong>Trạng thái</strong></td><td style='color: green;'>✅ Hoàn thành</td></tr>\n<tr><td><strong>Thời gian hoàn thành</strong></td><td>{{ $json.completed_at }}</td></tr>\n</table>\n\n<p>Cảm ơn bạn đã sử dụng hệ thống!</p>",
+        "options": {}
+      },
+      "id": "send-completion-email",
+      "name": "19. Send Completion Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [4220, 180],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "Email SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={\"status\": \"success\", \"message\": \"Yêu cầu đã được xử lý thành công\", \"request_id\": \"{{ $('6. Parse Extraction').first().json.request_id }}\"}",
+        "options": {}
+      },
+      "id": "respond-success",
+      "name": "20. Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [4440, 180]
+    }
+  ],
+  "connections": {
+    "1. Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "2. Validate & Setup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Validate & Setup": {
+      "main": [
+        [
+          {
+            "node": "3. AI Classify Expense",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. AI Classify Expense": {
+      "main": [
+        [
+          {
+            "node": "4. Parse Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Parse Classification": {
+      "main": [
+        [
+          {
+            "node": "5. AI Extract Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. AI Extract Document": {
+      "main": [
+        [
+          {
+            "node": "6. Parse Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Parse Extraction": {
+      "main": [
+        [
+          {
+            "node": "7. Save to History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7. Save to History": {
+      "main": [
+        [
+          {
+            "node": "8. Check Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8. Check Duplicate": {
+      "main": [
+        [
+          {
+            "node": "9. Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9. Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "10a. Notify Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "10b. Create Approval Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10b. Create Approval Links": {
+      "main": [
+        [
+          {
+            "node": "11. Send Approval Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "12. Wait Approval Webhook": {
+      "main": [
+        [
+          {
+            "node": "13. Approval Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "13. Approval Decision": {
+      "main": [
+        [
+          {
+            "node": "14b. Send to FIN",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "14a. Send Rejection Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "15. Wait FIN Response": {
+      "main": [
+        [
+          {
+            "node": "16. FIN Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "16. FIN Decision": {
+      "main": [
+        [
+          {
+            "node": "17c. Confirm Payment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "17a. Request Supplement",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "17b. Request Recreate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "17c. Confirm Payment": {
+      "main": [
+        [
+          {
+            "node": "18. Update Progress",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "18. Update Progress": {
+      "main": [
+        [
+          {
+            "node": "19. Send Completion Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "19. Send Completion Email": {
+      "main": [
+        [
+          {
+            "node": "20. Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "internal-payment-workflow"
+  },
+  "tags": [
+    {
+      "name": "Payment",
+      "createdAt": "2026-01-30T00:00:00.000Z",
+      "updatedAt": "2026-01-30T00:00:00.000Z"
+    },
+    {
+      "name": "AI",
+      "createdAt": "2026-01-30T00:00:00.000Z",
+      "updatedAt": "2026-01-30T00:00:00.000Z"
+    },
+    {
+      "name": "Finance",
+      "createdAt": "2026-01-30T00:00:00.000Z",
+      "updatedAt": "2026-01-30T00:00:00.000Z"
+    }
+  ]
+}
