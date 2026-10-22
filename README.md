@@ -1,3 +1,19 @@
+# Internal Payment Approval Workflow (n8n + AI)
+
+> English summary first; the original Vietnamese documentation follows below.
+
+An n8n workflow that automates internal payment requests. A webhook receives the request, AI (OpenAI) classifies the expense and extracts details from the attached document, every step is logged to Google Sheets, duplicates are caught before approval, and the request then moves through approval and a finance check, with e-mail notifications at each stage.
+
+![Workflow](docs/workflow.png)
+
+**Stages:** intake → AI processing (classify + extract) → approval → finance check → done.
+
+**Run it:** import `internal_payment_workflow.json` into n8n, add OpenAI, Google Sheets and SMTP credentials, then replace the placeholders listed below (sheet ID, n8n domain, system, approver and finance e-mails).
+
+**Stack:** n8n · OpenAI · Google Sheets · SMTP · MIT license
+
+---
+
 # Internal Payment Workflow - Agentic AI
 
 Workflow n8n tự động hóa quy trình thanh toán nội bộ với AI.
